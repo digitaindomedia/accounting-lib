@@ -21,6 +21,7 @@ class KartuStokRekapExport implements FromCollection, WithHeadings, WithMapping,
         private readonly mixed $warehouseId,
         private readonly string $fromDate,
         private readonly string $untilDate,
+        private readonly bool $onlyWithTransactions = false,
     ) {
     }
 
@@ -59,6 +60,7 @@ class KartuStokRekapExport implements FromCollection, WithHeadings, WithMapping,
             ->selectRaw('COALESCE(period_movement.qty_out, 0) AS qty_out')
             ->selectRaw('COALESCE(opening_balance.saldo_awal, 0) + COALESCE(period_movement.qty_in, 0) - COALESCE(period_movement.qty_out, 0) AS saldo_akhir')
             ->where($productTable . '.product_type', ProductType::ITEM)
+            ->when($this->onlyWithTransactions, fn ($query) => $query->whereNotNull('period_movement.product_id'))
             ->when($this->productId, fn ($query) => $query->where($productTable . '.id', $this->productId))
             ->when($this->search, function ($query) use ($productTable) {
                 $query->where(function ($query) use ($productTable) {

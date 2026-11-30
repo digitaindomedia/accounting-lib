@@ -393,6 +393,7 @@ class InventoryController extends Controller
         $perpage = $request->perpage;
         $productId = $request->product_id;
         $warehouseId = $request->warehouse_id;
+        $onlyWithTransactions = $request->boolean('only_with_transactions');
         $fromDate = !empty($request->from_date) ? $request->from_date : date('Y-m-d');
         $untilDate = !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth();
         $productRepo = new ProductRepo(new Product(), app(ActivityLogService::class));
@@ -409,8 +410,16 @@ class InventoryController extends Controller
         // However, refactoring the repo calls inside the map is risky without changing behavior significantly.
         // So we will stick to the original structure but add logging for monitoring.
         
+        $productQuery = $productRepo->getAllDataProduct($search, $where)
+            ->when($onlyWithTransactions, function ($query) use ($fromDate, $untilDate, $warehouseId) {
+                $query->whereHas('inventory', function ($inventory) use ($fromDate, $untilDate, $warehouseId) {
+                    $inventory->whereBetween('inventory_date', [$fromDate, $untilDate])
+                        ->when($warehouseId, fn ($query) => $query->where('warehouse_id', $warehouseId));
+                });
+            });
+
         $processedResults = collect();
-        $findAll = $productRepo->getAllDataProduct($search, $where)->chunk(200, function ($input) use ($fromDate,$untilDate,$warehouseId, &$processedResults) {
+        $findAll = $productQuery->chunk(200, function ($input) use ($fromDate,$untilDate,$warehouseId, &$processedResults) {
             
             // Optimization Attempt: Fetch all inventory records for these products in one go
             $productIds = $input->pluck('id')->toArray();
@@ -551,7 +560,8 @@ class InventoryController extends Controller
                 $request->product_id,      // boleh kosong
                 $request->warehouse_id,
                 !empty($request->from_date) ? $request->from_date : date('Y-m-d'),
-                !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth()
+                !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth(),
+                $request->boolean('only_with_transactions')
             ),
             'kartu_stok_detail.xlsx'
         );
@@ -565,7 +575,8 @@ class InventoryController extends Controller
                 $request->product_id,
                 $request->warehouse_id,
                 !empty($request->from_date) ? $request->from_date : date('Y-m-d'),
-                !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth()
+                !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth(),
+                $request->boolean('only_with_transactions')
             ),
             'kartu_stok_rekap.xlsx'
         );
@@ -583,6 +594,7 @@ class InventoryController extends Controller
         $warehouseId = $request->warehouse_id;
         $fromDate = !empty($request->from_date) ? $request->from_date : date('Y-m-d');
         $untilDate = !empty($request->until_date) ? $request->until_date : Utility::lastDateMonth();
+        $onlyWithTransactions = $request->boolean('only_with_transactions');
         $productTable = Product::getTableName();
 
         // Build the same five summary fields shown on the frontend in one query.
@@ -618,6 +630,7 @@ class InventoryController extends Controller
             ->selectRaw('COALESCE(period_movement.pengurangan, 0) AS qty_out')
             ->selectRaw('COALESCE(opening_balance.saldo_awal, 0) + COALESCE(period_movement.penambahan, 0) - COALESCE(period_movement.pengurangan, 0) AS saldo_akhir')
             ->where($productTable . '.product_type', ProductType::ITEM)
+            ->when($onlyWithTransactions, fn ($query) => $query->whereNotNull('period_movement.product_id'))
             ->when($productId, fn ($query) => $query->where($productTable . '.id', $productId))
             ->when($search, function ($query) use ($productTable, $search) {
                 $query->where(function ($query) use ($productTable, $search) {

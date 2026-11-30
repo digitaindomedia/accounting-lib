@@ -46,6 +46,7 @@ class KartuStokExport implements FromGenerator, WithColumnFormatting, WithColumn
         private readonly mixed $warehouseId,
         private readonly string $fromDate,
         private readonly string $untilDate,
+        private readonly bool $onlyWithTransactions = false,
     ) {
     }
 
@@ -230,6 +231,13 @@ class KartuStokExport implements FromGenerator, WithColumnFormatting, WithColumn
     {
         return Product::query()->select(['id', 'item_name', 'item_code'])->where('product_type', ProductType::ITEM)
             ->when($this->productId, fn ($query) => $query->where('id', $this->productId))
+            ->when($this->onlyWithTransactions, function ($query) {
+                $query->whereIn('id', Inventory::query()
+                    ->select('product_id')
+                    ->whereBetween('inventory_date', [$this->fromDate, $this->untilDate])
+                    ->when($this->warehouseId, fn ($inventory) => $inventory->where('warehouse_id', $this->warehouseId))
+                    ->distinct());
+            })
             ->when($this->search, function ($query) {
                 $query->where(function ($query) {
                     $query->where('item_name', 'like', '%' . $this->search . '%')

@@ -14,6 +14,7 @@ use Icso\Accounting\Models\Persediaan\MutationProductItem;
 use Icso\Accounting\Models\Pembelian\Penerimaan\PurchaseReceivedProductItem;
 use Icso\Accounting\Repositories\Akuntansi\JurnalTransaksiRepo;
 use Icso\Accounting\Repositories\ElequentRepository;
+use Icso\Accounting\Repositories\Utils\SettingRepo;
 use Icso\Accounting\Repositories\Persediaan\Inventory\Interface\InventoryRepo;
 use Icso\Accounting\Services\ActivityLogService;
 use Icso\Accounting\Services\FileUploadService;
@@ -192,9 +193,44 @@ class MutationRepo extends ElequentRepository
 
     private function getReferenceNumber($request)
     {
-        return empty($request->ref_no)
-            ? self::generateCodeTransaction(new Mutation(),  $request->mutation_type == VarType::MUTATION_TYPE_OUT ? KeyNomor::NO_MUTATION_OUT : KeyNomor::NO_MUTATION_IN, 'ref_no', 'mutation_date')
-            : $request->ref_no;
+        if (!empty($request->ref_no)) {
+            return $request->ref_no;
+        }
+
+        $mutationType = $request->mutation_type == VarType::MUTATION_TYPE_OUT
+            ? VarType::MUTATION_TYPE_OUT
+            : VarType::MUTATION_TYPE_IN;
+        $numberKey = $mutationType === VarType::MUTATION_TYPE_OUT
+            ? KeyNomor::NO_MUTATION_OUT
+            : KeyNomor::NO_MUTATION_IN;
+        $format = SettingRepo::getOptionValue($numberKey);
+        $query = Mutation::where('mutation_type', $mutationType);
+
+        if (SettingRepo::getOption('reset_number') === \Icso\Accounting\Enums\SettingEnum::RESET_NUMBER_YEAR) {
+            $query->whereYear('mutation_date', date('Y'));
+        } else {
+            $query->whereMonth('mutation_date', date('m'))->whereYear('mutation_date', date('Y'));
+        }
+
+        $number = $query->count();
+        $values = Mutation::where('mutation_type', $mutationType)
+            ->pluck('ref_no')
+            ->filter(fn ($value) => !is_null($value))
+            ->map(fn ($value) => strtoupper($value));
+
+        $format = str_replace('{tahun}', date('Y'), $format);
+        $format = str_replace('{tahun_pendek}', date('y'), $format);
+        $format = str_replace('{bulan}', date('m'), $format);
+        $format = str_replace('{tanggal}', date('d'), $format);
+        $romawi = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+        $format = str_replace('{bulan_romawi}', $romawi[(int) date('m') - 1], $format);
+
+        do {
+            $number++;
+            $reference = str_replace('{inc}', str_pad($number, 4, '0', STR_PAD_LEFT), $format);
+        } while ($values->contains(strtoupper($reference)));
+
+        return $reference;
     }
 
     private function getMutationDate($request)

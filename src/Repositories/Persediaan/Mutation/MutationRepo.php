@@ -10,11 +10,14 @@ use Icso\Accounting\Models\Persediaan\Inventory;
 use Icso\Accounting\Models\Persediaan\Mutation;
 use Icso\Accounting\Models\Persediaan\MutationMeta;
 use Icso\Accounting\Models\Persediaan\MutationProduct;
+use Icso\Accounting\Models\Persediaan\MutationProductItem;
+use Icso\Accounting\Models\Pembelian\Penerimaan\PurchaseReceivedProductItem;
 use Icso\Accounting\Repositories\Akuntansi\JurnalTransaksiRepo;
 use Icso\Accounting\Repositories\ElequentRepository;
 use Icso\Accounting\Repositories\Persediaan\Inventory\Interface\InventoryRepo;
 use Icso\Accounting\Services\ActivityLogService;
 use Icso\Accounting\Services\FileUploadService;
+use Icso\Accounting\Services\IdentityStockService;
 use Icso\Accounting\Utils\KeyNomor;
 use Icso\Accounting\Utils\RequestAuditHelper;
 use Icso\Accounting\Utils\TransactionsCode;
@@ -53,7 +56,7 @@ class MutationRepo extends ElequentRepository
         })->when(!empty($search), function ($query) use($search){
             $query->where('ref_no', 'like', '%' .$search. '%');
             $query->orWhere('note', 'like', '%' .$search. '%');
-        })->orderBy('mutation_date','desc')->with(['fromwarehouse','towarehouse','mutationproduct','mutationproduct.product','mutationproduct.unit']);
+        })->orderBy('mutation_date','desc')->with(['fromwarehouse','towarehouse','mutationproduct','mutationproduct.items','mutationproduct.product','mutationproduct.unit']);
         
         if($perpage > 0){
             $dataSet = $dataSet->offset($page)->limit($perpage);
@@ -98,7 +101,8 @@ class MutationRepo extends ElequentRepository
                 'mutationproduct' => fn ($q) => $q->orderBy('id'),
                 'salesquotation',
                 'mutationproduct.product',
-                'mutationproduct.unit'
+                'mutationproduct.unit',
+                'mutationproduct.items'
             ])?->toArray();
         }
         $arrData = $this->prepareMutationData($request, $userId);
@@ -132,7 +136,8 @@ class MutationRepo extends ElequentRepository
                         'mutationproduct',
                         'salesquotation',
                         'mutationproduct.product',
-                        'mutationproduct.unit'
+                        'mutationproduct.unit',
+                        'mutationproduct.items'
                     ])?->toArray(),
                     'request_payload' => RequestAuditHelper::sanitize($request),
                     'ip_address' => $request->ip(),
@@ -228,6 +233,8 @@ class MutationRepo extends ElequentRepository
     public function mutationProducts($products, $mutationId)
     {
         if (count($products) > 0) {
+            $mutation = Mutation::findOrFail($mutationId);
+            $identityService = new IdentityStockService();
             foreach ($products as $item) {
                 $arrItem = [
                     'qty' => !empty($item->qty) ? Utility::remove_commas($item->qty) : 0,
@@ -236,7 +243,55 @@ class MutationRepo extends ElequentRepository
                     'unit_id' => $item->unit_id,
                     'mutation_id' => $mutationId,
                 ];
-                MutationProduct::create($arrItem);
+                $mutationProduct = MutationProduct::create($arrItem);
+                $identityItems = isset($item->items) ? (array) $item->items : [];
+                $product = $mutationProduct->product()->first();
+                if ($product && $product->usesIdentityTracking()) {
+                    if (count($identityItems) === 0) {
+                        throw new \RuntimeException("Produk {$product->item_name} wajib memiliki identity.");
+                    }
+                    $identityRows = [];
+                    $identityQty = 0;
+                    foreach ($identityItems as $identity) {
+                        $identityId = (int) ($identity->identity_item_id ?? 0);
+                        $qty = (float) ($identity->qty ?? 0);
+                        if ($identityId <= 0 || $qty <= 0) {
+                            throw new \RuntimeException("Identity atau qty produk {$product->item_name} tidak valid.");
+                        }
+                        $identityValue = trim((string) ($identity->identity_value ?? ''));
+                        if ($identityValue === '') {
+                            throw new \RuntimeException("Identity produk {$product->item_name} tidak valid.");
+                        }
+                        $identityQty += $qty;
+
+                        if ($mutation->mutation_type === VarType::MUTATION_TYPE_OUT) {
+                            $identityRows[] = ['identity_item_id' => $identityId, 'qty' => $qty];
+                            $storedIdentityId = $identityId;
+                        } else {
+                            $createdIdentity = $identityService->create([
+                                'product_id' => $mutationProduct->product_id,
+                                'warehouse_id' => $mutation->to_warehouse_id,
+                                'identity_value' => $identityValue,
+                                'qty' => $qty,
+                            ]);
+                            $storedIdentityId = $createdIdentity->id;
+                        }
+
+                        MutationProductItem::create([
+                            'mutation_product_id' => $mutationProduct->id,
+                            'product_id' => $mutationProduct->product_id,
+                            'identity_item_id' => $storedIdentityId,
+                            'identity_value' => $identityValue,
+                            'qty' => $qty,
+                        ]);
+                    }
+                    if (abs($identityQty - (float) $mutationProduct->qty) > 0.00001) {
+                        throw new \RuntimeException("Total qty identity produk {$product->item_name} harus sama dengan qty mutasi.");
+                    }
+                    if ($mutation->mutation_type === VarType::MUTATION_TYPE_OUT) {
+                        $identityService->consume($identityRows);
+                    }
+                }
             }
         }
     }
@@ -309,6 +364,19 @@ class MutationRepo extends ElequentRepository
 
     public function deleteAdditional($id)
     {
+        $mutation = Mutation::find($id);
+        if ($mutation?->mutation_type === VarType::MUTATION_TYPE_OUT) {
+            $oldItems = MutationProductItem::whereIn(
+                'mutation_product_id',
+                MutationProduct::where('mutation_id', $id)->pluck('id')
+            )->get();
+            if ($oldItems->isNotEmpty()) {
+                (new IdentityStockService())->restore($oldItems->map(fn ($item) => [
+                    'identity_item_id' => $item->identity_item_id,
+                    'qty' => $item->qty,
+                ])->all());
+            }
+        }
         MutationProduct::where(array('mutation_id' => $id))->delete();
         MutationMeta::where(array('mutation_id' => $id))->delete();
         JurnalTransaksiRepo::deleteJurnalTransaksi(TransactionsCode::MUTATION, $id);
@@ -328,7 +396,8 @@ class MutationRepo extends ElequentRepository
             'towarehouse',
             'mutationproduct',
             'mutationproduct.product',
-            'mutationproduct.unit'
+            'mutationproduct.unit',
+            'mutationproduct.items'
         ]);
 
         if (empty($find) || empty($find->mutationproduct) || count($find->mutationproduct) == 0) {
@@ -529,7 +598,8 @@ class MutationRepo extends ElequentRepository
             'mutationproduct',
             'salesquotation',
             'mutationproduct.product',
-            'mutationproduct.unit'
+            'mutationproduct.unit',
+            'mutationproduct.items'
         ]);
         if (!$mutation) {
             return false;

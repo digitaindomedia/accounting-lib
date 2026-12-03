@@ -62,4 +62,9 @@ class MutationProduct extends Model
     {
         return $this->belongsTo(Unit::class, 'unit_id');
     }
+
+    public function items(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(MutationProductItem::class, 'mutation_product_id');
+    }
 }

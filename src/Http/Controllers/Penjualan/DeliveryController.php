@@ -115,11 +115,13 @@ class DeliveryController extends Controller
             'deliveryproduct.items',
             'deliveryproduct.unit',
             'deliveryproduct.product',
+            'deliveryproduct.product.unit',
             'deliveryproduct.product.productconvertion',
             'deliveryproduct.product.productconvertion.unit',
             'deliveryproduct.product.productconvertion.base_unit',
             'deliveryproduct.orderproduct',
             'deliveryproduct.orderproduct.product',
+            'deliveryproduct.orderproduct.product.unit',
             'deliveryproduct.orderproduct.product.productconvertion',
             'deliveryproduct.orderproduct.product.productconvertion.unit',
             'deliveryproduct.orderproduct.product.productconvertion.base_unit'

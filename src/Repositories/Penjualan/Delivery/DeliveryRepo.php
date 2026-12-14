@@ -9,6 +9,7 @@ use Icso\Accounting\Enums\StatusEnum;
 use Icso\Accounting\Enums\TypeEnum;
 use Icso\Accounting\Models\Akuntansi\JurnalTransaksi;
 use Icso\Accounting\Models\Penjualan\Invoicing\SalesInvoicingDelivery;
+use Icso\Accounting\Models\Penjualan\Order\SalesOrder;
 use Icso\Accounting\Models\Penjualan\Order\SalesOrderProduct;
 use Icso\Accounting\Models\Penjualan\Pengiriman\SalesDelivery;
 use Icso\Accounting\Models\Penjualan\Pengiriman\SalesDeliveryMeta;
@@ -151,8 +152,8 @@ class DeliveryRepo extends ElequentRepository
                 if ((int) $existingDelivery->order_id !== (int) $request->order_id) {
                     throw new Exception('Sales Order pada pengiriman yang sudah tersimpan tidak dapat diubah.');
                 }
-                if (SalesInvoicingDelivery::where('delivery_id', $id)->exists()) {
-                    throw new Exception('Pengiriman tidak dapat diedit karena sudah digunakan pada invoice.');
+                if ($this->hasInvoiceDependency($id, $existingDelivery->order_id)) {
+                    throw new Exception('Pengiriman tidak dapat diedit karena sudah invoice.');
                 }
                 if (SalesReturProduct::whereIn(
                     'delivery_product_id',
@@ -514,28 +515,38 @@ class DeliveryRepo extends ElequentRepository
     public function destroy(int $id, int $userId): bool
     {
         $this->lastError = '';
-        $delivery = $this->findOne($id, [], ['order','order.ordermeta', 'vendor', 'warehouse','deliveryproduct','deliveryproduct.items','deliveryproduct.unit','deliveryproduct.product','deliveryproduct.orderproduct']);
-        if (!$delivery) {
-            $this->lastError = 'Data pengiriman tidak ditemukan.';
-            return false;
-        }
-
-        if (SalesInvoicingDelivery::where('delivery_id', $id)->exists()) {
-            $this->lastError = 'Pengiriman tidak dapat dihapus karena sudah digunakan pada invoice.';
-            return false;
-        }
-
-        $deliveryProductIds = $delivery->deliveryproduct->pluck('id');
-        if (SalesReturProduct::whereIn('delivery_product_id', $deliveryProductIds)->exists()) {
-            $this->lastError = 'Pengiriman tidak dapat dihapus karena sudah memiliki retur.';
-            return false;
-        }
-
-        $oldData = $delivery->toArray();
-        $orderId = $delivery->order_id ?? null;
-
         DB::beginTransaction();
         try {
+            // Lock the delivery before checking dependencies. This keeps invoice
+            // creation and delivery deletion from passing their checks concurrently.
+            $delivery = SalesDelivery::with([
+                'order',
+                'order.ordermeta',
+                'vendor',
+                'warehouse',
+                'deliveryproduct',
+                'deliveryproduct.items',
+                'deliveryproduct.unit',
+                'deliveryproduct.product',
+                'deliveryproduct.orderproduct',
+            ])->lockForUpdate()->find($id);
+
+            if (!$delivery) {
+                throw new Exception('Data pengiriman tidak ditemukan.');
+            }
+
+            if ($this->hasInvoiceDependency($id, $delivery->order_id)) {
+                throw new Exception('Pengiriman tidak dapat dihapus karena sudah invoice.');
+            }
+
+            $deliveryProductIds = $delivery->deliveryproduct->pluck('id');
+            if (SalesReturProduct::whereIn('delivery_product_id', $deliveryProductIds)->exists()) {
+                throw new Exception('Pengiriman tidak dapat dihapus karena sudah memiliki retur.');
+            }
+
+            $oldData = $delivery->toArray();
+            $orderId = $delivery->order_id ?? null;
+
             $this->deleteAdditional($id);
             parent::delete($id);
             $this->resetSalesOrderStatus($orderId);
@@ -561,6 +572,21 @@ class DeliveryRepo extends ElequentRepository
             Log::error('[DeliveryRepo][destroy] ' . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * An invoice dependency may be represented by the pivot row, or by the
+     * sales order status for legacy/previously-created invoices.
+     */
+    private function hasInvoiceDependency(int $deliveryId, ?int $orderId = null): bool
+    {
+        if (SalesInvoicingDelivery::where('delivery_id', $deliveryId)->exists()) {
+            return true;
+        }
+
+        return $orderId !== null && SalesOrder::whereKey($orderId)
+            ->where('order_status', StatusEnum::INVOICE)
+            ->exists();
     }
 
     /**

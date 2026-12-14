@@ -35,7 +35,7 @@ class SalesDeliveryExport implements FromCollection, WithHeadings, ShouldAutoSiz
         return [
             'Tanggal',
             'No Pengiriman',
-            'No Order',
+            'No Order Penjualan',
             'Nama Customer'
         ];
     }

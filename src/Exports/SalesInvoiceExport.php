@@ -40,7 +40,7 @@ class SalesInvoiceExport implements FromCollection, WithHeadings, ShouldAutoSize
         return [
             'Tanggal',
             'No Invoice',
-            'No Order Pembelian',
+            'No Order Penjualan',
             'Nama Customer',
             'Tanggal Jatuh Tempo',
             'Total Tagihan',

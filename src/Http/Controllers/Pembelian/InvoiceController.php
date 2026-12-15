@@ -844,12 +844,12 @@ class InvoiceController extends Controller
         extract($params);
         $data = $this->invoiceRepo->getAllDataBy($search, $page, $perpage, $where);
 
-        $receiveRepo = new ReceiveRepo(new PurchaseReceived(), app(ActivityLogService::class));
-        $data = $this->processReportInvoiceData($data, $receiveRepo);
-
         if ($type === 'excel') {
             return Excel::download(new PurchaseInvoiceReportDetailExport($data, $params), $filename);
         }
+
+        $receiveRepo = new ReceiveRepo(new PurchaseReceived(), app(ActivityLogService::class));
+        $data = $this->processReportInvoiceData($data, $receiveRepo);
 
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('accounting::purchase.purchase_invoice_detail_report', [
             'data' => $data,

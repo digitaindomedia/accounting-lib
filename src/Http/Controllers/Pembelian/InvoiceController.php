@@ -827,9 +827,6 @@ class InvoiceController extends Controller
         extract($params);
         $data = $this->invoiceRepo->getAllDataBy($search, $page, $perpage, $where);
 
-        $receiveRepo = new ReceiveRepo(new PurchaseReceived(), app(ActivityLogService::class));
-        $data = $this->processReportInvoiceData($data, $receiveRepo);
-
         return Excel::download(
             new BaseReportExport($data, $params, 'accounting::purchase.purchase_invoice_detail_horizontal_report'),
             'laporan-invoice-pembelian-detail-menyamping.xlsx'

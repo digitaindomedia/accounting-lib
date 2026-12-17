@@ -216,7 +216,7 @@ class PemakaianRepo extends ElequentRepository
         if (count($products) > 0) {
             foreach ($products as $item) {
                 $arrItem = [
-                    'qty' => $item->qty,
+                    'qty' => (float) Utility::remove_commas($item->qty ?? 0),
                     'hpp' => 0,
                     'subtotal' => 0,
                     'product_id' => $item->product_id,
